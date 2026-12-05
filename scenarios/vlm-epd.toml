@@ -1,0 +1,142 @@
+# Vision-language model with a full encode -> prefill -> decode pipeline.
+name = "VLM: encode / prefill / decode pipeline"
+description = """
+A vision-language model served E/P/D style: two RTX 3060s run only the \
+vision encoder (image -> 1024 embedding tokens each, 50 ms per image), two \
+L40S prefill, two A100s decode; 25 GbE between servers. Image requests are \
+routed three times: encode, prefill, decode. Things to notice: (1) raw image \
+upload is small (400 KB) but embeddings are big (7 MB per image) and KV even \
+bigger; (2) each encode worker keeps an LRU cache of embeddings, and every \
+turn of an image conversation re-sends its images -- sending the session back \
+to the same encoder makes encoding free: round-robin over the two encoders \
+skips encoding on ~57% of follow-up turns, kv on ~94%, session-affinity on \
+~99%; (3) the image tokens are part of the prompt prefix too, so \
+prefill-side KV reuse also skips them; (4) text-only requests skip the \
+encode stage entirely. First turns bring new images and pay for encode + \
+prefill + transfers whatever the router: about a third of them miss the \
+500 ms TTFT target even under kv, and they make up nearly all of the ~8% \
+of requests that miss it (round-robin: ~16%)."""
+seed = 11
+duration_s = 600.0
+gateway = "gateway"
+
+[model]
+name = "qwen2.5-vl-7b"
+weights_gb = 16.6
+kv_bytes_per_token = 57344        # 28 layers * 2 * 4 kv heads * 128 dim * 2 bytes
+compute_scale = 1.0
+max_context_tokens = 32768
+vision = { tokens_per_image = 1024, embed_bytes_per_token = 7168, image_bytes = 400000 }
+
+[[nodes]]
+name = "gateway"
+pos = [80.0, 340.0]
+
+[[nodes]]
+name = "switch"
+kind = "switch"
+pos = [360.0, 340.0]
+
+[[nodes]]
+name = "encode-box"
+gpus = ["rtx-3060", "rtx-3060"]   # the vision tower is small: cheap cards will do
+pos = [660.0, 120.0]
+
+[[nodes]]
+name = "prefill-box"
+gpus = ["l40s", "l40s"]
+pos = [660.0, 340.0]
+
+[[nodes]]
+name = "decode-box"
+gpus = ["a100-80", "a100-80"]
+pos = [660.0, 560.0]
+
+[[links]]
+a = "gateway"
+b = "switch"
+bandwidth_gbps = 10.0
+latency_us = 50
+
+[[links]]
+a = "switch"
+b = "encode-box"
+bandwidth_gbps = 25.0
+latency_us = 20
+
+[[links]]
+a = "switch"
+b = "prefill-box"
+bandwidth_gbps = 25.0
+latency_us = 20
+
+[[links]]
+a = "switch"
+b = "decode-box"
+bandwidth_gbps = 25.0
+latency_us = 20
+
+[[workers]]
+node = "encode-box"
+gpu = 0
+role = "encode"
+
+[[workers]]
+node = "encode-box"
+gpu = 1
+role = "encode"
+
+[[workers]]
+node = "prefill-box"
+gpu = 0
+role = "prefill"
+
+[[workers]]
+node = "prefill-box"
+gpu = 1
+role = "prefill"
+
+[[workers]]
+node = "decode-box"
+gpu = 0
+role = "decode"
+
+[[workers]]
+node = "decode-box"
+gpu = 1
+role = "decode"
+
+[workload]
+arrival = { kind = "poisson", rate = 3.5 }
+
+# Chat about one to three pictures. Uploads are mostly unique (a few memes
+# recur); every later turn re-sends the session's pictures.
+[[workload.classes]]
+name = "image-chat"
+weight = 2.0
+system_prompts = { count = 3, zipf_s = 1.0, tokens = { dist = "uniform", min = 200, max = 600 } }
+turns = { dist = "uniform", min = 1, max = 4 }
+user_tokens = { dist = "log_normal", median = 40, sigma = 0.6, max = 300 }
+output_tokens = { dist = "log_normal", median = 180, sigma = 0.6, max = 800 }
+think_time_s = { dist = "exponential", mean = 8.0 }
+images = { pool = { count = 20000, zipf_s = 0.6 }, per_session = { dist = "uniform", min = 0.6, max = 3.4 } }
+
+[[workload.classes]]
+name = "text-chat"
+weight = 1.0
+system_prompts = { count = 3, zipf_s = 1.0, tokens = { dist = "uniform", min = 200, max = 600 } }
+turns = { dist = "uniform", min = 1, max = 6 }
+user_tokens = { dist = "log_normal", median = 60, sigma = 0.8, max = 800 }
+output_tokens = { dist = "log_normal", median = 220, sigma = 0.6, max = 1000 }
+think_time_s = { dist = "exponential", mean = 8.0 }
+
+[router]
+kind = "kv"
+
+[engine]
+max_batch_size = 48
+embedding_cache_images = 128
+
+[sla]
+ttft_ms = 500.0
+itl_ms = 40.0

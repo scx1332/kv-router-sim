@@ -1,0 +1,157 @@
+# Disaggregated serving on consumer hardware.
+name = "Homelab: disaggregated prefill/decode, 2.5 GbE"
+description = """
+Five PCs split into two dedicated prefill workers (RTX 4090, RTX 4070 Ti) and \
+three dedicated decode workers (2x RTX 3090, RTX 5090) on a 2.5 GbE switch; \
+the gateway hangs off a 1 GbE port. Every request is prefilled on one card \
+and its KV cache is copied over the network to another card for decoding. \
+Things to notice: (1) decode ITL stays flat (p99 under 20 ms) because no long \
+prefill ever shares a step with decoding -- compare with homelab-3pc; (2) the \
+price is the KV transfer -- watch the transfers on the topology view and the \
+gap between prefill end and first token: a 3000-token prompt is ~170 MB of \
+KV, ~0.6 s on 2.5 GbE, and transfers leaving the same prefill PC share its \
+link; (3) a decode worker that already holds a \
+session's history only pulls the new tokens, so decode placement matters: \
+Dynamo's kv cost places decode by memory load alone, moves about as many \
+gigabytes as round-robin and gets a TTFT close to round-robin's (p50 ~440 \
+vs ~490 ms); session-affinity keeps each session on its decode worker, \
+moves half the gigabytes and gets p50 ~330 ms. kv-plus prices the copy of \
+the missing KV and how much each decode card's batch would slow the answer: \
+sessions mostly return to the decode worker holding their history and the \
+fast 5090 takes most decodes -- half the gigabytes, p50 ~290 ms and half \
+the ITL. Then try conditional_disagg=1, which prefills short follow-ups on \
+the decode worker itself and skips most transfers."""
+seed = 7
+duration_s = 600.0
+gateway = "gateway"
+
+[model]
+name = "qwen2.5-7b-q4"
+weights_gb = 5.0
+kv_bytes_per_token = 57344   # 28 layers * 2 * 4 kv heads * 128 dim * 2 bytes
+compute_scale = 1.0
+max_context_tokens = 32768
+
+[[nodes]]
+name = "gateway"
+pos = [80.0, 320.0]
+
+[[nodes]]
+name = "switch"
+kind = "switch"
+pos = [360.0, 320.0]
+
+[[nodes]]
+name = "pc-1"
+gpus = ["rtx-4090"]
+pos = [640.0, 120.0]
+
+[[nodes]]
+name = "pc-2"
+gpus = ["rtx-4070-ti"]
+pos = [640.0, 260.0]
+
+[[nodes]]
+name = "pc-3"
+gpus = ["rtx-3090"]
+pos = [900.0, 120.0]
+
+[[nodes]]
+name = "pc-4"
+gpus = ["rtx-3090"]
+pos = [900.0, 320.0]
+
+[[nodes]]
+name = "pc-5"
+gpus = ["rtx-5090"]
+pos = [900.0, 520.0]
+
+[[links]]
+a = "gateway"
+b = "switch"
+bandwidth_gbps = 1.0
+latency_us = 150
+
+[[links]]
+a = "switch"
+b = "pc-1"
+bandwidth_gbps = 2.5
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-2"
+bandwidth_gbps = 2.5
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-3"
+bandwidth_gbps = 2.5
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-4"
+bandwidth_gbps = 2.5
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-5"
+bandwidth_gbps = 2.5
+latency_us = 100
+
+[[workers]]
+node = "pc-1"
+role = "prefill"
+
+[[workers]]
+node = "pc-2"
+role = "prefill"
+
+[[workers]]
+node = "pc-3"
+role = "decode"
+
+[[workers]]
+node = "pc-4"
+role = "decode"
+
+[[workers]]
+node = "pc-5"
+role = "decode"
+
+[workload]
+arrival = { kind = "poisson", rate = 0.6 }
+
+# Questions over pasted documents: long prompts, medium answers.
+[[workload.classes]]
+name = "doc-qa"
+weight = 2.0
+system_prompts = { count = 4, zipf_s = 1.0, tokens = { dist = "uniform", min = 400, max = 900 } }
+turns = { dist = "uniform", min = 2, max = 5 }   # follow-up questions on the same document
+user_tokens = { dist = "log_normal", median = 60, sigma = 0.6, max = 500 }
+output_tokens = { dist = "log_normal", median = 250, sigma = 0.5, max = 1000 }
+think_time_s = { dist = "exponential", mean = 10.0 }
+docs = { pool = { count = 60, zipf_s = 1.0, tokens = { dist = "uniform", min = 800, max = 2000 } }, per_turn = { dist = "uniform", min = 0.6, max = 1.6 } }
+
+# Plain chat: short prompts, longer answers.
+[[workload.classes]]
+name = "chat"
+weight = 1.0
+system_prompts = { count = 4, zipf_s = 1.0, tokens = { dist = "uniform", min = 200, max = 600 } }
+turns = { dist = "uniform", min = 1, max = 8 }
+user_tokens = { dist = "log_normal", median = 60, sigma = 0.8, max = 800 }
+output_tokens = { dist = "log_normal", median = 300, sigma = 0.6, max = 1200 }
+think_time_s = { dist = "exponential", mean = 8.0 }
+
+[router]
+kind = "kv"
+
+[engine]
+max_batch_size = 32
+
+[sla]
+ttft_ms = 1500.0
+itl_ms = 50.0

@@ -1,0 +1,10 @@
+[package]
+name = "lab-router"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+lab-types = { version = "0.1.0", path = "../lab-types" }
+rand_chacha = "0.10.0"
+rustc-hash = "2.1.4"

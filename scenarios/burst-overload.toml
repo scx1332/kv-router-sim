@@ -1,0 +1,107 @@
+# Periodic traffic bursts beyond what the cluster can serve.
+name = "Burst overload: queueing and SLA collapse"
+description = """
+Four aggregated workers (2x RTX 3090, 2x RTX 4090) on 10 GbE. Every two \
+minutes, a calm phase (~1.5 new conversations/s, roughly a third of what the \
+cluster sustains under kv) is followed by a 24-second burst at almost 7x the \
+calm rate -- about twice what it can serve. Things to notice: during a burst \
+every batch fills up (24 sequences) and requests queue for a slot, so TTFT \
+p95 jumps from ~200 ms to several seconds while ITL only degrades by tens of \
+milliseconds (bigger batches, more prefill interference); after the burst \
+TTFT is back to normal ~20-30 s later under kv but only after about a \
+minute under round-robin, which gives the slower 3090s the same share of \
+work (13 running sequences each on average against 7 on the 4090s) -- watch in-flight, \
+queued and SLA-ok in the time series. Balancing alone cannot fix overload; \
+an idea to try is a router that sheds load (rejects) when every queue is \
+long -- does goodput improve? Try the arrival-scale slider too."""
+seed = 99
+duration_s = 600.0
+gateway = "gateway"
+
+[model]
+name = "llama-3.1-8b-q4"
+weights_gb = 5.5
+kv_bytes_per_token = 131072
+compute_scale = 1.0
+max_context_tokens = 16384
+
+[[nodes]]
+name = "gateway"
+pos = [80.0, 320.0]
+
+[[nodes]]
+name = "switch"
+kind = "switch"
+pos = [360.0, 320.0]
+
+[[nodes]]
+name = "pc-1"
+gpus = ["rtx-3090"]
+pos = [660.0, 80.0]
+
+[[nodes]]
+name = "pc-2"
+gpus = ["rtx-3090"]
+pos = [660.0, 240.0]
+
+[[nodes]]
+name = "pc-3"
+gpus = ["rtx-4090"]
+pos = [660.0, 400.0]
+
+[[nodes]]
+name = "pc-4"
+gpus = ["rtx-4090"]
+pos = [660.0, 560.0]
+
+[[links]]
+a = "gateway"
+b = "switch"
+bandwidth_gbps = 10.0
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-1"
+bandwidth_gbps = 10.0
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-2"
+bandwidth_gbps = 10.0
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-3"
+bandwidth_gbps = 10.0
+latency_us = 100
+
+[[links]]
+a = "switch"
+b = "pc-4"
+bandwidth_gbps = 10.0
+latency_us = 100
+
+[workload]
+# Calm for 96 s, then a 24 s burst; repeat.
+arrival = { kind = "bursty", base = 1.5, burst = 10.0, period_s = 120.0, duty = 0.2 }
+
+[[workload.classes]]
+name = "chat"
+system_prompts = { count = 6, zipf_s = 1.0, tokens = { dist = "uniform", min = 300, max = 1200 } }
+turns = { dist = "uniform", min = 1, max = 5 }
+user_tokens = { dist = "log_normal", median = 80, sigma = 0.8, max = 1500 }
+output_tokens = { dist = "log_normal", median = 200, sigma = 0.6, max = 1000 }
+think_time_s = { dist = "exponential", mean = 6.0 }
+
+[router]
+kind = "kv"
+
+[engine]
+max_batch_size = 24
+
+[sla]
+ttft_ms = 1000.0
+itl_ms = 60.0

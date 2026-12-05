@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/lab-types", "crates/lab-sim", "crates/lab-router", "crates/lab-server"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+debug = 1

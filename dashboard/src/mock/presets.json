@@ -1,0 +1,1394 @@
+[
+ {
+  "id": "burst-overload",
+  "scenario": {
+   "name": "Burst overload: queueing and SLA collapse",
+   "description": "Four aggregated workers (2x RTX 3090, 2x RTX 4090) on 10 GbE. Every two minutes, a calm phase (~1.5 new conversations/s, roughly a third of what the cluster sustains under kv) is followed by a 24-second burst at almost 7x the calm rate -- about twice what it can serve. Things to notice: during a burst every batch fills up (24 sequences) and requests queue for a slot, so TTFT p95 jumps from ~200 ms to several seconds while ITL only degrades by tens of milliseconds (bigger batches, more prefill interference); after the burst TTFT is back to normal ~20-30 s later under kv but only after about a minute under round-robin, which gives the slower 3090s the same share of work (13 running sequences each on average against 7 on the 4090s) -- watch in-flight, queued and SLA-ok in the time series. Balancing alone cannot fix overload; an idea to try is a router that sheds load (rejects) when every queue is long -- does goodput improve? Try the arrival-scale slider too.",
+   "seed": 99,
+   "duration_s": 600.0,
+   "model": {
+    "name": "llama-3.1-8b-q4",
+    "weights_gb": 5.5,
+    "kv_bytes_per_token": 131072,
+    "compute_scale": 1.0,
+    "max_context_tokens": 16384,
+    "vision": null
+   },
+   "gpus": [],
+   "nodes": [
+    {
+     "name": "gateway",
+     "kind": "host",
+     "gpus": [],
+     "pos": [
+      80.0,
+      320.0
+     ]
+    },
+    {
+     "name": "switch",
+     "kind": "switch",
+     "gpus": [],
+     "pos": [
+      360.0,
+      320.0
+     ]
+    },
+    {
+     "name": "pc-1",
+     "kind": "host",
+     "gpus": [
+      "rtx-3090"
+     ],
+     "pos": [
+      660.0,
+      80.0
+     ]
+    },
+    {
+     "name": "pc-2",
+     "kind": "host",
+     "gpus": [
+      "rtx-3090"
+     ],
+     "pos": [
+      660.0,
+      240.0
+     ]
+    },
+    {
+     "name": "pc-3",
+     "kind": "host",
+     "gpus": [
+      "rtx-4090"
+     ],
+     "pos": [
+      660.0,
+      400.0
+     ]
+    },
+    {
+     "name": "pc-4",
+     "kind": "host",
+     "gpus": [
+      "rtx-4090"
+     ],
+     "pos": [
+      660.0,
+      560.0
+     ]
+    }
+   ],
+   "links": [
+    {
+     "a": "gateway",
+     "b": "switch",
+     "bandwidth_gbps": 10.0,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-1",
+     "bandwidth_gbps": 10.0,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-2",
+     "bandwidth_gbps": 10.0,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-3",
+     "bandwidth_gbps": 10.0,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-4",
+     "bandwidth_gbps": 10.0,
+     "latency_us": 100
+    }
+   ],
+   "gateway": "gateway",
+   "workers": [],
+   "workload": {
+    "arrival": {
+     "kind": "bursty",
+     "base": 1.5,
+     "burst": 10.0,
+     "period_s": 120.0,
+     "duty": 0.2
+    },
+    "classes": [
+     {
+      "name": "chat",
+      "weight": 1.0,
+      "system_prompts": {
+       "count": 6,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 300.0,
+        "max": 1200.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 5.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 80.0,
+       "sigma": 0.8,
+       "min": null,
+       "max": 1500.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 200.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1000.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 6.0
+      },
+      "docs": null,
+      "images": null
+     }
+    ],
+    "max_sessions": null
+   },
+   "router": {
+    "kind": "kv",
+    "seed": 0,
+    "params": {}
+   },
+   "engine": {
+    "kv_block_size": 32,
+    "max_batch_size": 24,
+    "max_prefill_tokens_per_step": 2048,
+    "step_overhead_us": 500,
+    "gpu_memory_overhead_gb": 1.0,
+    "load_report_interval_us": 100000,
+    "kv_event_delay_us": 2000,
+    "sample_interval_us": 1000000,
+    "intra_node_bandwidth_gbps": 64.0,
+    "intra_node_latency_us": 20,
+    "embedding_cache_images": 256
+   },
+   "sla": {
+    "ttft_ms": 1000.0,
+    "itl_ms": 60.0
+   }
+  }
+ },
+ {
+  "id": "homelab-3pc",
+  "scenario": {
+   "name": "Homelab: 3 PCs, 1 GbE",
+   "description": "Three PCs with different consumer cards (RTX 3060, 3090, 4090), each running one aggregated engine (prefill + decode on the same card), behind a single 1 GbE switch. Traffic is multi-turn chat plus a coding assistant that pastes source files. Things to notice: (1) the 3060 prefills 4x and decodes 2.4x slower than the 4090, so a router that spreads requests evenly overloads it: under round-robin it carries ~4x as many sequences as the 4090, and its long chunked prefills stretch every decode step it shares (ITL p99 ~150 ms vs ~40 ms under kv; random is worse still); (2) every turn re-sends the whole conversation, so sending a session back to the card that already caches its history (KV-aware routing) turns a long prefill into a short one -- compare TTFT and the cache-hit ratio under round-robin (~66%) and kv (~78%). kv is card-blind; kv-plus prices waiting in seconds on each card and gives the 4090 about two thirds of the requests, the 3090 a third and the 3060 almost none -- the best numbers of all.",
+   "seed": 42,
+   "duration_s": 600.0,
+   "model": {
+    "name": "llama-3.1-8b-q4",
+    "weights_gb": 5.5,
+    "kv_bytes_per_token": 131072,
+    "compute_scale": 1.0,
+    "max_context_tokens": 16384,
+    "vision": null
+   },
+   "gpus": [],
+   "nodes": [
+    {
+     "name": "gateway",
+     "kind": "host",
+     "gpus": [],
+     "pos": [
+      100.0,
+      300.0
+     ]
+    },
+    {
+     "name": "switch",
+     "kind": "switch",
+     "gpus": [],
+     "pos": [
+      400.0,
+      300.0
+     ]
+    },
+    {
+     "name": "pc-1",
+     "kind": "host",
+     "gpus": [
+      "rtx-3060"
+     ],
+     "pos": [
+      700.0,
+      120.0
+     ]
+    },
+    {
+     "name": "pc-2",
+     "kind": "host",
+     "gpus": [
+      "rtx-3090"
+     ],
+     "pos": [
+      700.0,
+      300.0
+     ]
+    },
+    {
+     "name": "pc-3",
+     "kind": "host",
+     "gpus": [
+      "rtx-4090"
+     ],
+     "pos": [
+      700.0,
+      480.0
+     ]
+    }
+   ],
+   "links": [
+    {
+     "a": "gateway",
+     "b": "switch",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-1",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-2",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-3",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    }
+   ],
+   "gateway": "gateway",
+   "workers": [],
+   "workload": {
+    "arrival": {
+     "kind": "poisson",
+     "rate": 0.5
+    },
+    "classes": [
+     {
+      "name": "chat",
+      "weight": 3.0,
+      "system_prompts": {
+       "count": 6,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 300.0,
+        "max": 1200.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 8.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 80.0,
+       "sigma": 0.8,
+       "min": null,
+       "max": 1500.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 180.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1000.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 8.0
+      },
+      "docs": null,
+      "images": null
+     },
+     {
+      "name": "code-assistant",
+      "weight": 1.0,
+      "system_prompts": {
+       "count": 2,
+       "zipf_s": 0.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 1500.0,
+        "max": 2500.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 2.0,
+       "max": 6.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 60.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 600.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 250.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1200.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 15.0
+      },
+      "docs": {
+       "pool": {
+        "count": 40,
+        "zipf_s": 0.9,
+        "tokens": {
+         "dist": "uniform",
+         "min": 400.0,
+         "max": 2000.0
+        }
+       },
+       "per_turn": {
+        "dist": "uniform",
+        "min": 0.0,
+        "max": 1.4
+       }
+      },
+      "images": null
+     }
+    ],
+    "max_sessions": null
+   },
+   "router": {
+    "kind": "kv",
+    "seed": 0,
+    "params": {}
+   },
+   "engine": {
+    "kv_block_size": 32,
+    "max_batch_size": 24,
+    "max_prefill_tokens_per_step": 2048,
+    "step_overhead_us": 500,
+    "gpu_memory_overhead_gb": 1.0,
+    "load_report_interval_us": 100000,
+    "kv_event_delay_us": 2000,
+    "sample_interval_us": 1000000,
+    "intra_node_bandwidth_gbps": 64.0,
+    "intra_node_latency_us": 20,
+    "embedding_cache_images": 256
+   },
+   "sla": {
+    "ttft_ms": 1000.0,
+    "itl_ms": 60.0
+   }
+  }
+ },
+ {
+  "id": "homelab-disagg",
+  "scenario": {
+   "name": "Homelab: disaggregated prefill/decode, 2.5 GbE",
+   "description": "Five PCs split into two dedicated prefill workers (RTX 4090, RTX 4070 Ti) and three dedicated decode workers (2x RTX 3090, RTX 5090) on a 2.5 GbE switch; the gateway hangs off a 1 GbE port. Every request is prefilled on one card and its KV cache is copied over the network to another card for decoding. Things to notice: (1) decode ITL stays flat (p99 under 20 ms) because no long prefill ever shares a step with decoding -- compare with homelab-3pc; (2) the price is the KV transfer -- watch the transfers on the topology view and the gap between prefill end and first token: a 3000-token prompt is ~170 MB of KV, ~0.6 s on 2.5 GbE, and transfers leaving the same prefill PC share its link; (3) a decode worker that already holds a session's history only pulls the new tokens, so decode placement matters: Dynamo's kv cost places decode by memory load alone, moves about as many gigabytes as round-robin and gets a TTFT close to round-robin's (p50 ~440 vs ~490 ms); session-affinity keeps each session on its decode worker, moves half the gigabytes and gets p50 ~330 ms. kv-plus prices the copy of the missing KV and how much each decode card's batch would slow the answer: sessions mostly return to the decode worker holding their history and the fast 5090 takes most decodes -- half the gigabytes, p50 ~290 ms and half the ITL. Then try conditional_disagg=1, which prefills short follow-ups on the decode worker itself and skips most transfers.",
+   "seed": 7,
+   "duration_s": 600.0,
+   "model": {
+    "name": "qwen2.5-7b-q4",
+    "weights_gb": 5.0,
+    "kv_bytes_per_token": 57344,
+    "compute_scale": 1.0,
+    "max_context_tokens": 32768,
+    "vision": null
+   },
+   "gpus": [],
+   "nodes": [
+    {
+     "name": "gateway",
+     "kind": "host",
+     "gpus": [],
+     "pos": [
+      80.0,
+      320.0
+     ]
+    },
+    {
+     "name": "switch",
+     "kind": "switch",
+     "gpus": [],
+     "pos": [
+      360.0,
+      320.0
+     ]
+    },
+    {
+     "name": "pc-1",
+     "kind": "host",
+     "gpus": [
+      "rtx-4090"
+     ],
+     "pos": [
+      640.0,
+      120.0
+     ]
+    },
+    {
+     "name": "pc-2",
+     "kind": "host",
+     "gpus": [
+      "rtx-4070-ti"
+     ],
+     "pos": [
+      640.0,
+      260.0
+     ]
+    },
+    {
+     "name": "pc-3",
+     "kind": "host",
+     "gpus": [
+      "rtx-3090"
+     ],
+     "pos": [
+      900.0,
+      120.0
+     ]
+    },
+    {
+     "name": "pc-4",
+     "kind": "host",
+     "gpus": [
+      "rtx-3090"
+     ],
+     "pos": [
+      900.0,
+      320.0
+     ]
+    },
+    {
+     "name": "pc-5",
+     "kind": "host",
+     "gpus": [
+      "rtx-5090"
+     ],
+     "pos": [
+      900.0,
+      520.0
+     ]
+    }
+   ],
+   "links": [
+    {
+     "a": "gateway",
+     "b": "switch",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-1",
+     "bandwidth_gbps": 2.5,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-2",
+     "bandwidth_gbps": 2.5,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-3",
+     "bandwidth_gbps": 2.5,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-4",
+     "bandwidth_gbps": 2.5,
+     "latency_us": 100
+    },
+    {
+     "a": "switch",
+     "b": "pc-5",
+     "bandwidth_gbps": 2.5,
+     "latency_us": 100
+    }
+   ],
+   "gateway": "gateway",
+   "workers": [
+    {
+     "name": null,
+     "node": "pc-1",
+     "gpu": 0,
+     "role": "prefill"
+    },
+    {
+     "name": null,
+     "node": "pc-2",
+     "gpu": 0,
+     "role": "prefill"
+    },
+    {
+     "name": null,
+     "node": "pc-3",
+     "gpu": 0,
+     "role": "decode"
+    },
+    {
+     "name": null,
+     "node": "pc-4",
+     "gpu": 0,
+     "role": "decode"
+    },
+    {
+     "name": null,
+     "node": "pc-5",
+     "gpu": 0,
+     "role": "decode"
+    }
+   ],
+   "workload": {
+    "arrival": {
+     "kind": "poisson",
+     "rate": 0.6
+    },
+    "classes": [
+     {
+      "name": "doc-qa",
+      "weight": 2.0,
+      "system_prompts": {
+       "count": 4,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 400.0,
+        "max": 900.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 2.0,
+       "max": 5.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 60.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 500.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 250.0,
+       "sigma": 0.5,
+       "min": null,
+       "max": 1000.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 10.0
+      },
+      "docs": {
+       "pool": {
+        "count": 60,
+        "zipf_s": 1.0,
+        "tokens": {
+         "dist": "uniform",
+         "min": 800.0,
+         "max": 2000.0
+        }
+       },
+       "per_turn": {
+        "dist": "uniform",
+        "min": 0.6,
+        "max": 1.6
+       }
+      },
+      "images": null
+     },
+     {
+      "name": "chat",
+      "weight": 1.0,
+      "system_prompts": {
+       "count": 4,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 200.0,
+        "max": 600.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 8.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 60.0,
+       "sigma": 0.8,
+       "min": null,
+       "max": 800.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 300.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1200.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 8.0
+      },
+      "docs": null,
+      "images": null
+     }
+    ],
+    "max_sessions": null
+   },
+   "router": {
+    "kind": "kv",
+    "seed": 0,
+    "params": {}
+   },
+   "engine": {
+    "kv_block_size": 32,
+    "max_batch_size": 32,
+    "max_prefill_tokens_per_step": 2048,
+    "step_overhead_us": 500,
+    "gpu_memory_overhead_gb": 1.0,
+    "load_report_interval_us": 100000,
+    "kv_event_delay_us": 2000,
+    "sample_interval_us": 1000000,
+    "intra_node_bandwidth_gbps": 64.0,
+    "intra_node_latency_us": 20,
+    "embedding_cache_images": 256
+   },
+   "sla": {
+    "ttft_ms": 1500.0,
+    "itl_ms": 50.0
+   }
+  }
+ },
+ {
+  "id": "rack-prefix-heavy",
+  "scenario": {
+   "name": "Rack: 12 GPUs, prefix-heavy agents + RAG",
+   "description": "Three servers (2x 4-GPU H100, 1x 4-GPU A100) on a 100 GbE top-of-rack switch, one aggregated 32B-class engine per GPU. The traffic is what makes KV-aware routing pay off: agents with long shared system prompts (3-8k tokens) and many turns, RAG questions over a pool of popular documents, and long chats. Every turn re-sends a history that is already cached -- but only on the GPU that served the previous turn. Round-robin still reuses the popular system prompts (every GPU ends up caching them) but scatters each session's own history over 12 GPUs: ~53% cache hit against ~74% for kv. The extra prefill costs capacity, and the slower A100s fall behind first (~20 running sequences each on average, against ~9 under kv): round-robin meets the SLA for ~64% of requests, kv for ~95%. Compare round-robin, random, least-loaded and kv: cache-hit ratio, prefill tokens per GPU, TTFT p95. Also try prefill_load_scale (it trades load balance for cache hits), overlap_score_credit, or killing a GPU.",
+   "seed": 2024,
+   "duration_s": 600.0,
+   "model": {
+    "name": "qwen2.5-32b-fp8",
+    "weights_gb": 34.0,
+    "kv_bytes_per_token": 262144,
+    "compute_scale": 3.0,
+    "max_context_tokens": 32768,
+    "vision": null
+   },
+   "gpus": [],
+   "nodes": [
+    {
+     "name": "frontend",
+     "kind": "host",
+     "gpus": [],
+     "pos": [
+      80.0,
+      340.0
+     ]
+    },
+    {
+     "name": "tor",
+     "kind": "switch",
+     "gpus": [],
+     "pos": [
+      380.0,
+      340.0
+     ]
+    },
+    {
+     "name": "h100-a",
+     "kind": "host",
+     "gpus": [
+      "h100-80",
+      "h100-80",
+      "h100-80",
+      "h100-80"
+     ],
+     "pos": [
+      720.0,
+      120.0
+     ]
+    },
+    {
+     "name": "h100-b",
+     "kind": "host",
+     "gpus": [
+      "h100-80",
+      "h100-80",
+      "h100-80",
+      "h100-80"
+     ],
+     "pos": [
+      720.0,
+      340.0
+     ]
+    },
+    {
+     "name": "a100-c",
+     "kind": "host",
+     "gpus": [
+      "a100-80",
+      "a100-80",
+      "a100-80",
+      "a100-80"
+     ],
+     "pos": [
+      720.0,
+      560.0
+     ]
+    }
+   ],
+   "links": [
+    {
+     "a": "frontend",
+     "b": "tor",
+     "bandwidth_gbps": 25.0,
+     "latency_us": 10
+    },
+    {
+     "a": "tor",
+     "b": "h100-a",
+     "bandwidth_gbps": 100.0,
+     "latency_us": 5
+    },
+    {
+     "a": "tor",
+     "b": "h100-b",
+     "bandwidth_gbps": 100.0,
+     "latency_us": 5
+    },
+    {
+     "a": "tor",
+     "b": "a100-c",
+     "bandwidth_gbps": 100.0,
+     "latency_us": 5
+    }
+   ],
+   "gateway": "frontend",
+   "workers": [],
+   "workload": {
+    "arrival": {
+     "kind": "poisson",
+     "rate": 2.0
+    },
+    "classes": [
+     {
+      "name": "agent",
+      "weight": 2.0,
+      "system_prompts": {
+       "count": 8,
+       "zipf_s": 1.1,
+       "tokens": {
+        "dist": "uniform",
+        "min": 3000.0,
+        "max": 8000.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 3.0,
+       "max": 12.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 150.0,
+       "sigma": 0.7,
+       "min": null,
+       "max": 2000.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 200.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1000.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 3.0
+      },
+      "docs": null,
+      "images": null
+     },
+     {
+      "name": "rag",
+      "weight": 1.0,
+      "system_prompts": {
+       "count": 3,
+       "zipf_s": 0.5,
+       "tokens": {
+        "dist": "uniform",
+        "min": 800.0,
+        "max": 2000.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 4.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 80.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 600.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 300.0,
+       "sigma": 0.5,
+       "min": null,
+       "max": 1200.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 12.0
+      },
+      "docs": {
+       "pool": {
+        "count": 400,
+        "zipf_s": 1.0,
+        "tokens": {
+         "dist": "uniform",
+         "min": 1500.0,
+         "max": 4000.0
+        }
+       },
+       "per_turn": {
+        "dist": "uniform",
+        "min": 0.6,
+        "max": 2.5
+       }
+      },
+      "images": null
+     },
+     {
+      "name": "chat",
+      "weight": 2.0,
+      "system_prompts": {
+       "count": 20,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 500.0,
+        "max": 1500.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 2.0,
+       "max": 10.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 100.0,
+       "sigma": 0.9,
+       "min": null,
+       "max": 3000.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 300.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1500.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 10.0
+      },
+      "docs": null,
+      "images": null
+     }
+    ],
+    "max_sessions": null
+   },
+   "router": {
+    "kind": "kv",
+    "seed": 0,
+    "params": {}
+   },
+   "engine": {
+    "kv_block_size": 32,
+    "max_batch_size": 48,
+    "max_prefill_tokens_per_step": 4096,
+    "step_overhead_us": 300,
+    "gpu_memory_overhead_gb": 1.0,
+    "load_report_interval_us": 100000,
+    "kv_event_delay_us": 2000,
+    "sample_interval_us": 1000000,
+    "intra_node_bandwidth_gbps": 400.0,
+    "intra_node_latency_us": 20,
+    "embedding_cache_images": 256
+   },
+   "sla": {
+    "ttft_ms": 1000.0,
+    "itl_ms": 50.0
+   }
+  }
+ },
+ {
+  "id": "steady-chat",
+  "scenario": {
+   "name": "Steady chat: 3 PCs, constant load",
+   "description": "The three PCs of homelab-3pc (RTX 3060, 3090, 4090, one aggregated engine each, behind a 1 GbE switch) serving a single kind of traffic, multi-turn chat, for an hour. New conversations arrive as a Poisson process at a constant 0.7 per second: every arrival is independent of the others and the average never changes, but the gap before the next one is random (exponential), so short bursts and quiet spells still happen, purely by chance -- the way independent users behave. Each conversation sends 1-8 turns about 8 s apart, and every turn re-sends the whole history, so the cluster serves ~3 requests/s. Things to watch: (1) under kv (the default) all three cards stay busy, TTFT p50 is ~50 ms, practically every request meets the SLA and ~80% of prompt tokens are cache hits, because follow-up turns go back to the card that already holds their history; (2) switch to round-robin: the 3060 gets a third of the conversations although it is the slowest card, so it runs ~10 sequences against ~2 on the 4090, ITL p99 climbs to ~150 ms, TTFT p99 to 1-3 s, the cache hit falls to ~70% and a few percent of requests miss the SLA; (3) kv-plus prices waiting in seconds on each card, sends most conversations to the 4090 and almost none to the 3060, and gets TTFT p99 ~120 ms with over 90% cache hits. The traffic never changes on purpose, so what changes is down to the router (or to a chance burst).",
+   "seed": 42,
+   "duration_s": 3600.0,
+   "model": {
+    "name": "llama-3.1-8b-q4",
+    "weights_gb": 5.5,
+    "kv_bytes_per_token": 131072,
+    "compute_scale": 1.0,
+    "max_context_tokens": 16384,
+    "vision": null
+   },
+   "gpus": [],
+   "nodes": [
+    {
+     "name": "gateway",
+     "kind": "host",
+     "gpus": [],
+     "pos": [
+      100.0,
+      300.0
+     ]
+    },
+    {
+     "name": "switch",
+     "kind": "switch",
+     "gpus": [],
+     "pos": [
+      400.0,
+      300.0
+     ]
+    },
+    {
+     "name": "pc-1",
+     "kind": "host",
+     "gpus": [
+      "rtx-3060"
+     ],
+     "pos": [
+      700.0,
+      120.0
+     ]
+    },
+    {
+     "name": "pc-2",
+     "kind": "host",
+     "gpus": [
+      "rtx-3090"
+     ],
+     "pos": [
+      700.0,
+      300.0
+     ]
+    },
+    {
+     "name": "pc-3",
+     "kind": "host",
+     "gpus": [
+      "rtx-4090"
+     ],
+     "pos": [
+      700.0,
+      480.0
+     ]
+    }
+   ],
+   "links": [
+    {
+     "a": "gateway",
+     "b": "switch",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-1",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-2",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    },
+    {
+     "a": "switch",
+     "b": "pc-3",
+     "bandwidth_gbps": 1.0,
+     "latency_us": 150
+    }
+   ],
+   "gateway": "gateway",
+   "workers": [],
+   "workload": {
+    "arrival": {
+     "kind": "poisson",
+     "rate": 0.7
+    },
+    "classes": [
+     {
+      "name": "chat",
+      "weight": 1.0,
+      "system_prompts": {
+       "count": 6,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 300.0,
+        "max": 1200.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 8.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 80.0,
+       "sigma": 0.8,
+       "min": null,
+       "max": 1500.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 180.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1000.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 8.0
+      },
+      "docs": null,
+      "images": null
+     }
+    ],
+    "max_sessions": null
+   },
+   "router": {
+    "kind": "kv",
+    "seed": 0,
+    "params": {}
+   },
+   "engine": {
+    "kv_block_size": 32,
+    "max_batch_size": 24,
+    "max_prefill_tokens_per_step": 2048,
+    "step_overhead_us": 500,
+    "gpu_memory_overhead_gb": 1.0,
+    "load_report_interval_us": 100000,
+    "kv_event_delay_us": 2000,
+    "sample_interval_us": 1000000,
+    "intra_node_bandwidth_gbps": 64.0,
+    "intra_node_latency_us": 20,
+    "embedding_cache_images": 256
+   },
+   "sla": {
+    "ttft_ms": 1000.0,
+    "itl_ms": 60.0
+   }
+  }
+ },
+ {
+  "id": "vlm-epd",
+  "scenario": {
+   "name": "VLM: encode / prefill / decode pipeline",
+   "description": "A vision-language model served E/P/D style: two RTX 3060s run only the vision encoder (image -> 1024 embedding tokens each, 50 ms per image), two L40S prefill, two A100s decode; 25 GbE between servers. Image requests are routed three times: encode, prefill, decode. Things to notice: (1) raw image upload is small (400 KB) but embeddings are big (7 MB per image) and KV even bigger; (2) each encode worker keeps an LRU cache of embeddings, and every turn of an image conversation re-sends its images -- sending the session back to the same encoder makes encoding free: round-robin over the two encoders skips encoding on ~57% of follow-up turns, kv on ~94%, session-affinity on ~99%; (3) the image tokens are part of the prompt prefix too, so prefill-side KV reuse also skips them; (4) text-only requests skip the encode stage entirely. First turns bring new images and pay for encode + prefill + transfers whatever the router: about a third of them miss the 500 ms TTFT target even under kv, and they make up nearly all of the ~8% of requests that miss it (round-robin: ~16%).",
+   "seed": 11,
+   "duration_s": 600.0,
+   "model": {
+    "name": "qwen2.5-vl-7b",
+    "weights_gb": 16.6,
+    "kv_bytes_per_token": 57344,
+    "compute_scale": 1.0,
+    "max_context_tokens": 32768,
+    "vision": {
+     "tokens_per_image": 1024,
+     "embed_bytes_per_token": 7168,
+     "image_bytes": 400000
+    }
+   },
+   "gpus": [],
+   "nodes": [
+    {
+     "name": "gateway",
+     "kind": "host",
+     "gpus": [],
+     "pos": [
+      80.0,
+      340.0
+     ]
+    },
+    {
+     "name": "switch",
+     "kind": "switch",
+     "gpus": [],
+     "pos": [
+      360.0,
+      340.0
+     ]
+    },
+    {
+     "name": "encode-box",
+     "kind": "host",
+     "gpus": [
+      "rtx-3060",
+      "rtx-3060"
+     ],
+     "pos": [
+      660.0,
+      120.0
+     ]
+    },
+    {
+     "name": "prefill-box",
+     "kind": "host",
+     "gpus": [
+      "l40s",
+      "l40s"
+     ],
+     "pos": [
+      660.0,
+      340.0
+     ]
+    },
+    {
+     "name": "decode-box",
+     "kind": "host",
+     "gpus": [
+      "a100-80",
+      "a100-80"
+     ],
+     "pos": [
+      660.0,
+      560.0
+     ]
+    }
+   ],
+   "links": [
+    {
+     "a": "gateway",
+     "b": "switch",
+     "bandwidth_gbps": 10.0,
+     "latency_us": 50
+    },
+    {
+     "a": "switch",
+     "b": "encode-box",
+     "bandwidth_gbps": 25.0,
+     "latency_us": 20
+    },
+    {
+     "a": "switch",
+     "b": "prefill-box",
+     "bandwidth_gbps": 25.0,
+     "latency_us": 20
+    },
+    {
+     "a": "switch",
+     "b": "decode-box",
+     "bandwidth_gbps": 25.0,
+     "latency_us": 20
+    }
+   ],
+   "gateway": "gateway",
+   "workers": [
+    {
+     "name": null,
+     "node": "encode-box",
+     "gpu": 0,
+     "role": "encode"
+    },
+    {
+     "name": null,
+     "node": "encode-box",
+     "gpu": 1,
+     "role": "encode"
+    },
+    {
+     "name": null,
+     "node": "prefill-box",
+     "gpu": 0,
+     "role": "prefill"
+    },
+    {
+     "name": null,
+     "node": "prefill-box",
+     "gpu": 1,
+     "role": "prefill"
+    },
+    {
+     "name": null,
+     "node": "decode-box",
+     "gpu": 0,
+     "role": "decode"
+    },
+    {
+     "name": null,
+     "node": "decode-box",
+     "gpu": 1,
+     "role": "decode"
+    }
+   ],
+   "workload": {
+    "arrival": {
+     "kind": "poisson",
+     "rate": 3.5
+    },
+    "classes": [
+     {
+      "name": "image-chat",
+      "weight": 2.0,
+      "system_prompts": {
+       "count": 3,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 200.0,
+        "max": 600.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 4.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 40.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 300.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 180.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 800.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 8.0
+      },
+      "docs": null,
+      "images": {
+       "pool": {
+        "count": 20000,
+        "zipf_s": 0.6,
+        "tokens": null
+       },
+       "per_session": {
+        "dist": "uniform",
+        "min": 0.6,
+        "max": 3.4
+       }
+      }
+     },
+     {
+      "name": "text-chat",
+      "weight": 1.0,
+      "system_prompts": {
+       "count": 3,
+       "zipf_s": 1.0,
+       "tokens": {
+        "dist": "uniform",
+        "min": 200.0,
+        "max": 600.0
+       }
+      },
+      "turns": {
+       "dist": "uniform",
+       "min": 1.0,
+       "max": 6.0
+      },
+      "user_tokens": {
+       "dist": "log_normal",
+       "median": 60.0,
+       "sigma": 0.8,
+       "min": null,
+       "max": 800.0
+      },
+      "output_tokens": {
+       "dist": "log_normal",
+       "median": 220.0,
+       "sigma": 0.6,
+       "min": null,
+       "max": 1000.0
+      },
+      "think_time_s": {
+       "dist": "exponential",
+       "mean": 8.0
+      },
+      "docs": null,
+      "images": null
+     }
+    ],
+    "max_sessions": null
+   },
+   "router": {
+    "kind": "kv",
+    "seed": 0,
+    "params": {}
+   },
+   "engine": {
+    "kv_block_size": 32,
+    "max_batch_size": 48,
+    "max_prefill_tokens_per_step": 2048,
+    "step_overhead_us": 500,
+    "gpu_memory_overhead_gb": 1.0,
+    "load_report_interval_us": 100000,
+    "kv_event_delay_us": 2000,
+    "sample_interval_us": 1000000,
+    "intra_node_bandwidth_gbps": 64.0,
+    "intra_node_latency_us": 20,
+    "embedding_cache_images": 128
+   },
+   "sla": {
+    "ttft_ms": 500.0,
+    "itl_ms": 40.0
+   }
+  }
+ }
+]

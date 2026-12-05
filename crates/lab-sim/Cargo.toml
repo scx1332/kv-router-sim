@@ -1,0 +1,15 @@
+[package]
+name = "lab-sim"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+lab-types = { version = "0.1.0", path = "../lab-types" }
+# Seedable, portable RNG: same seed -> same stream on every platform.
+rand_chacha = { version = "0.9", default-features = false }
+rand_core = { version = "0.9", default-features = false }
+toml = "1.2"
+
+[dev-dependencies]
+serde_json = "1"

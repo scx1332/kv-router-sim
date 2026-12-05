@@ -1,0 +1,123 @@
+# A small datacenter deployment where prefix reuse dominates.
+name = "Rack: 12 GPUs, prefix-heavy agents + RAG"
+description = """
+Three servers (2x 4-GPU H100, 1x 4-GPU A100) on a 100 GbE top-of-rack switch, \
+one aggregated 32B-class engine per GPU. The traffic is what makes KV-aware \
+routing pay off: agents with long shared system prompts (3-8k tokens) and \
+many turns, RAG questions over a pool of popular documents, and long chats. \
+Every turn re-sends a history that is already cached -- but only on the GPU \
+that served the previous turn. Round-robin still reuses the popular system \
+prompts (every GPU ends up caching them) but scatters each session's own \
+history over 12 GPUs: ~53% cache hit against ~74% for kv. The extra prefill \
+costs capacity, and the slower A100s fall behind first (~20 running \
+sequences each on average, against ~9 under kv): round-robin meets the SLA for ~64% of requests, kv for \
+~95%. Compare round-robin, random, least-loaded and kv: cache-hit ratio, \
+prefill tokens per GPU, TTFT p95. Also try prefill_load_scale (it trades load \
+balance for cache hits), overlap_score_credit, or killing a GPU."""
+seed = 2024
+duration_s = 600.0
+gateway = "frontend"
+
+[model]
+name = "qwen2.5-32b-fp8"
+weights_gb = 34.0
+kv_bytes_per_token = 262144   # 64 layers * 2 * 8 kv heads * 128 dim * 2 bytes
+compute_scale = 3.0
+max_context_tokens = 32768
+
+[[nodes]]
+name = "frontend"
+pos = [80.0, 340.0]
+
+[[nodes]]
+name = "tor"
+kind = "switch"
+pos = [380.0, 340.0]
+
+[[nodes]]
+name = "h100-a"
+gpus = ["h100-80", "h100-80", "h100-80", "h100-80"]
+pos = [720.0, 120.0]
+
+[[nodes]]
+name = "h100-b"
+gpus = ["h100-80", "h100-80", "h100-80", "h100-80"]
+pos = [720.0, 340.0]
+
+[[nodes]]
+name = "a100-c"
+gpus = ["a100-80", "a100-80", "a100-80", "a100-80"]
+pos = [720.0, 560.0]
+
+[[links]]
+a = "frontend"
+b = "tor"
+bandwidth_gbps = 25.0
+latency_us = 10
+
+[[links]]
+a = "tor"
+b = "h100-a"
+bandwidth_gbps = 100.0
+latency_us = 5
+
+[[links]]
+a = "tor"
+b = "h100-b"
+bandwidth_gbps = 100.0
+latency_us = 5
+
+[[links]]
+a = "tor"
+b = "a100-c"
+bandwidth_gbps = 100.0
+latency_us = 5
+
+# No [[workers]]: one aggregated worker per GPU (12 workers).
+
+[workload]
+arrival = { kind = "poisson", rate = 2.0 }
+
+# Tool-using agents: big shared system prompts, many quick turns.
+[[workload.classes]]
+name = "agent"
+weight = 2.0
+system_prompts = { count = 8, zipf_s = 1.1, tokens = { dist = "uniform", min = 3000, max = 8000 } }
+turns = { dist = "uniform", min = 3, max = 12 }
+user_tokens = { dist = "log_normal", median = 150, sigma = 0.7, max = 2000 }
+output_tokens = { dist = "log_normal", median = 200, sigma = 0.6, max = 1000 }
+think_time_s = { dist = "exponential", mean = 3.0 }
+
+# Retrieval-augmented QA: popular documents recur across sessions.
+[[workload.classes]]
+name = "rag"
+weight = 1.0
+system_prompts = { count = 3, zipf_s = 0.5, tokens = { dist = "uniform", min = 800, max = 2000 } }
+turns = { dist = "uniform", min = 1, max = 4 }
+user_tokens = { dist = "log_normal", median = 80, sigma = 0.6, max = 600 }
+output_tokens = { dist = "log_normal", median = 300, sigma = 0.5, max = 1200 }
+think_time_s = { dist = "exponential", mean = 12.0 }
+docs = { pool = { count = 400, zipf_s = 1.0, tokens = { dist = "uniform", min = 1500, max = 4000 } }, per_turn = { dist = "uniform", min = 0.6, max = 2.5 } }
+
+# Long conversations.
+[[workload.classes]]
+name = "chat"
+weight = 2.0
+system_prompts = { count = 20, zipf_s = 1.0, tokens = { dist = "uniform", min = 500, max = 1500 } }
+turns = { dist = "uniform", min = 2, max = 10 }
+user_tokens = { dist = "log_normal", median = 100, sigma = 0.9, max = 3000 }
+output_tokens = { dist = "log_normal", median = 300, sigma = 0.6, max = 1500 }
+think_time_s = { dist = "exponential", mean = 10.0 }
+
+[router]
+kind = "kv"
+
+[engine]
+max_batch_size = 48
+max_prefill_tokens_per_step = 4096
+step_overhead_us = 300
+intra_node_bandwidth_gbps = 400.0   # NVLink-class
+
+[sla]
+ttft_ms = 1000.0
+itl_ms = 50.0

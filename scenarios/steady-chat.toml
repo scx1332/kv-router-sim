@@ -1,0 +1,110 @@
+# The always-on default: one kind of traffic at a constant average rate, for
+# an hour. Same hardware as homelab-3pc; only the workload is simpler.
+name = "Steady chat: 3 PCs, constant load"
+description = """
+The three PCs of homelab-3pc (RTX 3060, 3090, 4090, one aggregated engine \
+each, behind a 1 GbE switch) serving a single kind of traffic, multi-turn \
+chat, for an hour. New conversations arrive as a Poisson process at a \
+constant 0.7 per second: every arrival is independent of the others and the \
+average never changes, but the gap before the next one is random \
+(exponential), so short bursts and quiet spells still happen, purely by \
+chance -- the way independent users behave. Each conversation sends 1-8 \
+turns about 8 s apart, and every turn re-sends the whole history, so the \
+cluster serves ~3 requests/s. Things to watch: (1) under kv (the default) \
+all three cards stay busy, TTFT p50 is ~50 ms, practically every request \
+meets the SLA and ~80% of prompt tokens are cache hits, because follow-up \
+turns go back to the card that already holds their history; (2) switch to \
+round-robin: the 3060 gets a third of the conversations although it is the \
+slowest card, so it runs ~10 sequences against ~2 on the 4090, ITL p99 \
+climbs to ~150 ms, TTFT p99 to 1-3 s, the cache hit falls to ~70% and a few \
+percent of requests miss the SLA; (3) kv-plus prices waiting in seconds on \
+each card, sends most conversations to the 4090 and almost none to the \
+3060, and gets TTFT p99 ~120 ms with over 90% cache hits. The traffic never \
+changes on purpose, so what changes is down to the router (or to a chance \
+burst)."""
+seed = 42
+duration_s = 3600.0
+gateway = "gateway"
+
+[model]
+name = "llama-3.1-8b-q4"
+weights_gb = 5.5            # 4-bit weights
+kv_bytes_per_token = 131072 # 32 layers * 2 (K,V) * 8 kv heads * 128 dim * 2 bytes (fp16)
+compute_scale = 1.0         # the reference "8B-class" model
+max_context_tokens = 16384
+
+[[nodes]]
+name = "gateway"            # a mini PC running the frontend + router
+pos = [100.0, 300.0]
+
+[[nodes]]
+name = "switch"
+kind = "switch"
+pos = [400.0, 300.0]
+
+[[nodes]]
+name = "pc-1"
+gpus = ["rtx-3060"]
+pos = [700.0, 120.0]
+
+[[nodes]]
+name = "pc-2"
+gpus = ["rtx-3090"]
+pos = [700.0, 300.0]
+
+[[nodes]]
+name = "pc-3"
+gpus = ["rtx-4090"]
+pos = [700.0, 480.0]
+
+[[links]]
+a = "gateway"
+b = "switch"
+bandwidth_gbps = 1.0
+latency_us = 150
+
+[[links]]
+a = "switch"
+b = "pc-1"
+bandwidth_gbps = 1.0
+latency_us = 150
+
+[[links]]
+a = "switch"
+b = "pc-2"
+bandwidth_gbps = 1.0
+latency_us = 150
+
+[[links]]
+a = "switch"
+b = "pc-3"
+bandwidth_gbps = 1.0
+latency_us = 150
+
+# No [[workers]]: one aggregated worker per GPU.
+
+[workload]
+# Poisson = independent arrivals; `rate` is the long-run average of new
+# conversations per second. Tuned so round-robin stays stable (just) while
+# kv is comfortable: at ~0.75 round-robin's queue on the 3060 starts to run
+# away in bursts, and from ~0.8 it does for good.
+arrival = { kind = "poisson", rate = 0.7 }
+
+[[workload.classes]]
+name = "chat"
+# Six shared system prompts, a few much more popular than the rest (Zipf).
+system_prompts = { count = 6, zipf_s = 1.0, tokens = { dist = "uniform", min = 300, max = 1200 } }
+turns = { dist = "uniform", min = 1, max = 8 }
+user_tokens = { dist = "log_normal", median = 80, sigma = 0.8, max = 1500 }
+output_tokens = { dist = "log_normal", median = 180, sigma = 0.6, max = 1000 }
+think_time_s = { dist = "exponential", mean = 8.0 }
+
+[router]
+kind = "kv"
+
+[engine]
+max_batch_size = 24
+
+[sla]
+ttft_ms = 1000.0
+itl_ms = 60.0
