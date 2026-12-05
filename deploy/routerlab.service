@@ -1,0 +1,36 @@
+[Unit]
+Description=routerlab: simulated GPU cluster + router dashboard (token-router.arkiv-global.net, behind nginx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Installed copy (see deploy/deploy.sh), so a `cargo build` in the repo never
+# disturbs the running site. Listens on localhost only; nginx terminates TLS.
+ExecStart=/opt/routerlab/bin/routerlab --scenarios /opt/routerlab/scenarios serve \
+    --host 127.0.0.1 --port 7910 --static /opt/routerlab/dashboard \
+    --autostart steady-chat --autostart-speed 1 --autostart-linger 30
+# Always-on traffic: steady-chat runs for one simulated hour, then restarts
+# with the next seed 30 s later (also after a stop). Per-request log lines are
+# silenced; run starts and errors still reach the journal.
+Environment=RUST_LOG=info,lab_server::server=warn
+# The server shuts down gracefully on SIGINT (Ctrl-C), not on SIGTERM.
+KillSignal=SIGINT
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5
+# The simulation is one busy thread plus short comparison bursts; keep it from
+# crowding the other services on this host.
+CPUQuota=200%
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
